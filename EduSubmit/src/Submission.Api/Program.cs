@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion.Internal;
 var builder = WebApplication.CreateBuilder(args);
 
@@ -20,6 +21,14 @@ using (var scope = app.Services.CreateScope())
 
     //Tự động tạo Database và các bảng nếu chưa tồn tại (Dựa trên các class Entity)
     db.Database.EnsureCreated();
+
+    if (!db.Students.Any())
+    {
+        db.Students.AddRange(
+            new Student { Id = "SV001", FullName = "Nguyen Van A"},
+            new Student { Id = "SV002", FullName = "Tran Thi B"}
+        );
+    }
 
     //Nếu bảng Assignments đang trống (chưa có dữ liệu) thì thêm dữ liệu mẫu
     if (!db.Assignments.Any())
@@ -50,6 +59,60 @@ app.MapGet("/api/assignments", async (AppDbContext db) =>
     return Results.Ok(assignments); //Trả về HTTP 200 OK kèm danh sách JSON
 });
 
+app.MapPost("/assignments/{id}/submissions", async (int id, CreateSubmissionRequest request, AppDbContext db) =>
+{
+   // 1. Kiểm tra bài tập có tồn tại và đang mở không
+   var assignment = await db.Assignments.FindAsync(id);
+   if (assignment == null) return Results.NotFound(new { message = "Không tìm thấy bài tập."});
+   if (!assignment.IsOpen) return Results.BadRequest(new {message = "Bài tập đã đóng"});
+
+   // 2. Kiểm tra sinh viên có tồn tại hay không
+   var studentExit = await db.Students.AnyAsync(s => s.Id == request.StudentId);
+   if (!studentExit) return Results.BadRequest(new {message = "Mã sinh viên không tồn tại. "});
+
+   // 3. Tạo bài nộp mới
+   var submission = new Submission
+   {
+       Id = Guid.NewGuid(),
+       AssignmentId = id,
+       StudentId = request.StudentId,
+       RepositoryUrl = request.RepositoryUrl,
+       Status = "Submitted", //Trạng thái ban đầu
+       SubmittedAt = DateTimeOffset.UtcNow
+   };
+
+   db.Submissions.Add(submission);
+   await db.SaveChangesAsync();
+
+   // 4. Trả về thông tin bài nộp vừa tạo
+   var dto = new SubmissionDto(submission.Id, submission.AssignmentId, submission.StudentId, submission.RepositoryUrl, 
+   submission.Status, submission.Grade, 
+   submission.Feedback, submission.SubmittedAt);
+   return Results.Created($"/submission/{submission.Id}", dto);
+});
+
+// API 1: Lấy chi tiết một bài nộp theo ID
+app.MapGet("/submission/{id:guid}", async (Guid id, AppDbContext db) =>
+{
+    var sub = await db.Submissions.FindAsync(id);
+    if (sub == null) return Results.NotFound(new {message = "Không tìm thấy bài nộp."});
+
+    var dto = new SubmissionDto(sub.Id, sub.AssignmentId, sub.StudentId, sub.RepositoryUrl, 
+    sub.Status, sub.Grade, sub.Feedback, sub.SubmittedAt);
+    return Results.Ok(dto);
+});
+
+// API 2: Lấy danh sách bài nộp của một sinh viên
+app.MapGet("/students/{studentId}/submissions", async (string studentId, AppDbContext db) =>
+{
+    var submissions = await db.Submissions
+        .Where(s => s.StudentId == studentId)
+        .Select(s => new SubmissionDto(s.Id, s.AssignmentId, s.StudentId, s.RepositoryUrl, s.Status, s.Grade, s.Feedback, s.SubmittedAt))
+        .ToListAsync();
+        
+    return Results.Ok(submissions);
+});
+
 app.Run();
 
 // ====================================
@@ -76,8 +139,46 @@ public class AppDbContext: DbContext
     //Đại diện cho bảng Asignments trong cơ sở dữ liệu
     public DbSet<Assignment> Assignments => Set<Assignment>();
 
-    public record AssignmentDto(int Id, string Title, string Description, bool IsOpen);
+    public DbSet<Student> Students => Set<Student>();
+    public DbSet<Submission> Submissions => Set<Submission>();
+
+    //Cấu hình khóa ngoại
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Submission>()
+            .HasOne<Assignment>()
+            .WithMany()
+            .HasForeignKey(s => s.AssignmentId);
+
+        modelBuilder.Entity<Submission>()
+            .HasOne<Student>()
+            .WithMany()
+            .HasForeignKey(s => s.StudentId);
+    }
 }
+
+public class Student
+{
+    public string Id {get;set;} = string.Empty;
+    public string FullName {get; set;} = string.Empty;
+}
+
+public class Submission
+{
+    public Guid Id {get;set;} //Khóa chính dạng Guid
+    public int AssignmentId { get; set;} //Khóa ngoại trở đến bài tập
+    public string StudentId {get; set;} = string.Empty; //Khóa ngoại trỏ đến sinh viên
+    public string RepositoryUrl {get;set;} = string.Empty;
+    public string Status {get;set;} = "Submitted"; //Submitted, Queued, Grading, Comleted
+    public double? Grade {get;set;} //Điểm số (null nghĩa là chưa chấm)
+    public string? Feedback { get;set;} //Nhận xét
+    public DateTimeOffset SubmittedAt { get; set;} = DateTimeOffset.UtcNow;
+}
+
+
 
 //Record DTO: Định dang dữ liệu trả về cho Client (ẩn các trường không cần thiết)
 public record AssignmentDto(int Id, string Title, string Description, bool Isopen);
+public record CreateSubmissionRequest(string StudentId, string RepositoryUrl);
+public record SubmissionDto(Guid Id, int AssignmentId, string StudentId, string RepositoryUrl, 
+                            string Status, double? Grade, string? Feedback, DateTimeOffset SubmittedAt);
