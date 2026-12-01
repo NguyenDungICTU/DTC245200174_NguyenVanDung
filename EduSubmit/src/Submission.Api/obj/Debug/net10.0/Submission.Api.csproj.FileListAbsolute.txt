@@ -34,3 +34,4 @@ C:\Users\FPT\Desktop\Du_an\EduSubmit\src\Submission.Api\obj\Debug\net10.0\refint
 C:\Users\FPT\Desktop\Du_an\EduSubmit\src\Submission.Api\obj\Debug\net10.0\Submission.Api.pdb
 C:\Users\FPT\Desktop\Du_an\EduSubmit\src\Submission.Api\obj\Debug\net10.0\Submission.Api.genruntimeconfig.cache
 C:\Users\FPT\Desktop\Du_an\EduSubmit\src\Submission.Api\obj\Debug\net10.0\ref\Submission.Api.dll
+C:\Users\FPT\Desktop\Du_an\EduSubmit\src\Submission.Api\bin\Debug\net10.0\RabbitMQ.Client.dll

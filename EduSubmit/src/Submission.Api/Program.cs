@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion.Internal;
+using Submission.Api;
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSingleton<RabbitMQPublisher>();
 
 // 1. ĐỌC CHUỖI KẾT NỐI: Lấy chuổi kết nối từ appsettings.json 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
@@ -38,8 +40,9 @@ using (var scope = app.Services.CreateScope())
             new Assignment { Title = "Bài tập 2: REST API cơ bản", Description = "Viết API CRUD", IsOpen = true },
             new Assignment { Title = "Bài tập 3: SignalR", Description = "Làm quen với Real-time", IsOpen = false }
         );
-        db.SaveChanges(); //Lưu thay đổi vào Database
+        
     }
+    db.SaveChanges(); //Lưu thay đổi vào Database
 }
 
 // 4. API ENDPOINT: Định nghĩa route GET  /api/assignments
@@ -59,7 +62,8 @@ app.MapGet("/api/assignments", async (AppDbContext db) =>
     return Results.Ok(assignments); //Trả về HTTP 200 OK kèm danh sách JSON
 });
 
-app.MapPost("/assignments/{id}/submissions", async (int id, CreateSubmissionRequest request, AppDbContext db) =>
+app.MapPost("/assignments/{id}/submissions", async (int id, CreateSubmissionRequest request, AppDbContext db,
+RabbitMQPublisher publisher) =>
 {
    // 1. Kiểm tra bài tập có tồn tại và đang mở không
    var assignment = await db.Assignments.FindAsync(id);
@@ -71,28 +75,31 @@ app.MapPost("/assignments/{id}/submissions", async (int id, CreateSubmissionRequ
    if (!studentExit) return Results.BadRequest(new {message = "Mã sinh viên không tồn tại. "});
 
    // 3. Tạo bài nộp mới
-   var submission = new Submission
+   var submission = new StudentSubmission
    {
        Id = Guid.NewGuid(),
        AssignmentId = id,
        StudentId = request.StudentId,
        RepositoryUrl = request.RepositoryUrl,
-       Status = "Submitted", //Trạng thái ban đầu
+       Status = "Queued", //Đổi trạng thái thành "Đang xếp hàng chờ chấm
        SubmittedAt = DateTimeOffset.UtcNow
    };
 
    db.Submissions.Add(submission);
    await db.SaveChangesAsync();
 
+   // GỬI MESSAGE VÀO RABBITMQ Ở ĐÂY
+   await publisher.PublishGradingRequestAsync(submission.Id);
+
    // 4. Trả về thông tin bài nộp vừa tạo
    var dto = new SubmissionDto(submission.Id, submission.AssignmentId, submission.StudentId, submission.RepositoryUrl, 
    submission.Status, submission.Grade, 
    submission.Feedback, submission.SubmittedAt);
-   return Results.Created($"/submission/{submission.Id}", dto);
+   return Results.Created($"/submissions/{submission.Id}", dto);
 });
 
 // API 1: Lấy chi tiết một bài nộp theo ID
-app.MapGet("/submission/{id:guid}", async (Guid id, AppDbContext db) =>
+app.MapGet("/submissions/{id:guid}", async (Guid id, AppDbContext db) =>
 {
     var sub = await db.Submissions.FindAsync(id);
     if (sub == null) return Results.NotFound(new {message = "Không tìm thấy bài nộp."});
@@ -140,17 +147,17 @@ public class AppDbContext: DbContext
     public DbSet<Assignment> Assignments => Set<Assignment>();
 
     public DbSet<Student> Students => Set<Student>();
-    public DbSet<Submission> Submissions => Set<Submission>();
+    public DbSet<StudentSubmission> Submissions => Set<StudentSubmission>();
 
     //Cấu hình khóa ngoại
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
-        modelBuilder.Entity<Submission>()
+        modelBuilder.Entity<StudentSubmission>()
             .HasOne<Assignment>()
             .WithMany()
             .HasForeignKey(s => s.AssignmentId);
 
-        modelBuilder.Entity<Submission>()
+        modelBuilder.Entity<StudentSubmission>()
             .HasOne<Student>()
             .WithMany()
             .HasForeignKey(s => s.StudentId);
@@ -163,14 +170,14 @@ public class Student
     public string FullName {get; set;} = string.Empty;
 }
 
-public class Submission
+public class StudentSubmission
 {
     public Guid Id {get;set;} //Khóa chính dạng Guid
     public int AssignmentId { get; set;} //Khóa ngoại trở đến bài tập
     public string StudentId {get; set;} = string.Empty; //Khóa ngoại trỏ đến sinh viên
     public string RepositoryUrl {get;set;} = string.Empty;
     public string Status {get;set;} = "Submitted"; //Submitted, Queued, Grading, Comleted
-    public double? Grade {get;set;} //Điểm số (null nghĩa là chưa chấm)
+    public double? Grade {get;set;}//Điểm số (null nghĩa là chưa chấm)
     public string? Feedback { get;set;} //Nhận xét
     public DateTimeOffset SubmittedAt { get; set;} = DateTimeOffset.UtcNow;
 }
